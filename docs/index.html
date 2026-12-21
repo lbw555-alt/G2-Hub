@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="ko"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#050806">
+<title>G2 허브</title>
+<style>
+:root{--bg:#050806;--panel:#0d1410;--line:#1e2c23;--text:#d9f5e1;--dim:#7c9486;--glow:#5dff9a;--warn:#ffb04d;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,sans-serif}
+body{padding:calc(16px + env(safe-area-inset-top)) 16px 28px;max-width:520px;margin:0 auto}
+h1{font-size:20px;margin:6px 0 16px}
+section{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:14px;margin-bottom:14px}
+h2{font-size:15px;margin:0 0 10px}
+label{display:block;font-size:14px;margin:14px 0 6px}
+.row{display:flex;align-items:center;gap:10px}
+.val{min-width:40px;text-align:right;color:var(--glow);font-weight:600}
+input[type=range]{flex:1;accent-color:var(--glow);height:32px}
+input[type=text],select{width:100%;background:#070b08;color:var(--text);border:1px solid var(--line);border-radius:8px;padding:11px;font-size:14px}
+button{background:var(--glow);color:#04140a;border:0;border-radius:8px;padding:12px 14px;font-size:14px;font-weight:700}
+button.ghost{background:transparent;color:var(--text);border:1px solid var(--line)}
+button.wide{width:100%;margin-top:8px}
+#mic{padding:16px;font-size:16px}#mic.on{background:var(--warn)}
+.status{font-size:13px;margin-top:10px;color:var(--dim);min-height:18px}
+.ok{color:var(--glow)}.err{color:var(--warn)}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px}
+.chips span{font-size:12px;border:1px solid var(--line);border-radius:999px;padding:4px 10px;color:var(--dim)}
+</style></head><body>
+<h1>G2 안경 허브</h1>
+
+<section>
+  <h2>연결</h2>
+  <input type="text" id="url" placeholder="MacroDroid 웹훅 주소 붙여넣기" autocomplete="off">
+  <div class="row" style="margin-top:10px"><button id="connect">연결</button><button id="disconnect" class="ghost">끊기</button></div>
+  <div class="status" id="conn"></div>
+</section>
+
+<section>
+  <h2>안경 밝기·위치</h2>
+  <label for="bright">밝기</label>
+  <div class="row"><input type="range" id="bright" min="0" max="100"><span class="val" id="brightV"></span></div>
+  <label class="row" style="margin:12px 0 0"><input type="checkbox" id="auto"> 자동 밝기</label>
+  <label for="height">표시 높이 (0–12)</label>
+  <div class="row"><input type="range" id="height" min="0" max="12"><span class="val" id="heightV"></span></div>
+  <label for="dist">표시 거리</label>
+  <select id="dist"><option value="near">가깝게</option><option value="mid">보통</option><option value="far">멀리</option></select>
+</section>
+
+<section>
+  <h2>알림</h2>
+  <button class="wide" id="nShow">안경에 알림 보여주기</button>
+  <button class="wide ghost" id="nClearGlass">안경 알림 지우기</button>
+  <div class="status" id="nStatus"></div>
+  <div class="status">웹 버전에서는 안경 알림 보기·지우기만 동작해요. 폰의 다른 앱 알림은 브라우저에서 지울 수 없어요.</div>
+</section>
+
+<section>
+  <h2>음성 명령</h2>
+  <button class="wide" id="mic" style="margin-top:0">말하기</button>
+  <div class="status" id="heard"></div>
+  <div class="chips">
+    <span>밝기 30으로</span><span>밝기 올려</span><span>안경 높이 낮춰</span><span>거리 멀리</span>
+    <span>자동 밝기 켜</span><span>알림 보여줘</span><span>안경 알림 지워</span>
+  </div>
+  <div class="status">브라우저 음성 인식(Web Speech)을 써요. 처음 누르면 마이크 권한을 물어봐요.</div>
+  <div class="status" id="state"></div>
+</section>
+
+<script>
+const $=id=>document.getElementById(id);
+const ls={get:(k,d)=>{try{return localStorage.getItem(k)??d}catch{return d}},set:(k,v)=>{try{localStorage.setItem(k,v)}catch{}}};
+const distLabel={near:'가깝게',mid:'보통',far:'멀리'};
+let hook=ls.get('hook',''); let connected=!!hook&&ls.get('conn','0')==='1';
+$('url').value=hook;
+function refreshConn(){const e=$('conn');e.textContent=connected?'연결됨':'연결 안 됨 · 웹훅 주소를 넣고 연결을 눌러요';e.className='status '+(connected?'ok':'')}
+refreshConn();
+
+const s={brightness:+ls.get('b',30),height:+ls.get('h',6),distance:ls.get('d','far'),auto:ls.get('a','0')==='1'};
+function paint(){
+  $('bright').value=s.brightness;$('brightV').textContent=s.brightness;
+  $('height').value=s.height;$('heightV').textContent=s.height;
+  $('dist').value=s.distance;$('auto').checked=s.auto;$('bright').disabled=s.auto;
+}
+paint();
+
+function setState(t,c){$('state').textContent=t;$('state').className='status '+(c||'')}
+// 웹 버전: Android.http() 대신 fetch(no-cors). 응답은 opaque라 네트워크 에러가 없으면 보낸 것으로 처리한다.
+function call(params,note,onResult){
+  if(!connected){setState('연결 전이에요. 웹훅 주소를 넣고 연결을 눌러요.','err');if(onResult)onResult(false);return false}
+  if(!hook.startsWith('https://trigger.macrodroid.com/')){setState('웹훅 주소가 올바르지 않아요.','err');if(onResult)onResult(false);return false}
+  const noteText=note||'';
+  const url=hook+(hook.includes('?')?'&':'?')+params;
+  const ctrl=new AbortController();
+  const to=setTimeout(()=>ctrl.abort(),8000);
+  fetch(url,{mode:'no-cors',cache:'no-store',signal:ctrl.signal})
+    .then(()=>{clearTimeout(to);setState('보냈어요. '+noteText,'ok');if(onResult)onResult(true)})
+    .catch(()=>{clearTimeout(to);setState('보내지 못했어요. 인터넷과 웹훅 주소를 확인해요.','err');if(onResult)onResult(false)});
+  return true;
+}
+let timer;
+function sendDisplay(){
+  ls.set('b',s.brightness);ls.set('h',s.height);ls.set('d',s.distance);ls.set('a',s.auto?'1':'0');
+  paint();clearTimeout(timer);
+  timer=setTimeout(()=>call(`action=display&brightness=${s.brightness}&height=${s.height}&distance=${s.distance}&auto=${s.auto?1:0}`,
+    `밝기 ${s.auto?'자동':s.brightness}, 높이 ${s.height}, 거리 ${distLabel[s.distance]}`),250);
+}
+$('connect').onclick=()=>{
+  const v=$('url').value.trim();
+  if(!v.startsWith('https://trigger.macrodroid.com/')){const e=$('conn');e.textContent='주소가 https://trigger.macrodroid.com/ 으로 시작해야 해요.';e.className='status err';return}
+  hook=v;connected=true;ls.set('hook',v);ls.set('conn','1');refreshConn();
+};
+$('disconnect').onclick=()=>{connected=false;ls.set('conn','0');refreshConn()};
+$('bright').oninput=e=>{s.brightness=+e.target.value;sendDisplay()};
+$('height').oninput=e=>{s.height=+e.target.value;sendDisplay()};
+$('dist').onchange=e=>{s.distance=e.target.value;sendDisplay()};
+$('auto').onchange=e=>{s.auto=e.target.checked;sendDisplay()};
+
+// ---- 알림 (웹에서는 안경 알림 보기/지우기만 동작) ----
+function nMsg(t,c){$('nStatus').textContent=t;$('nStatus').className='status '+(c||'')}
+function showNotif(){return call('action=show_notifications','안경에 알림 보여주기',ok=>nMsg(ok?'보냈어요. 안경에 알림을 보여줘요.':'보내지 못했어요. 인터넷과 웹훅 주소를 확인해요.',ok?'ok':'err'))}
+function clearGlass(){return call('action=clear_notifications','안경 알림 지우기',ok=>nMsg(ok?'보냈어요. 안경 알림을 지워요.':'보내지 못했어요. 인터넷과 웹훅 주소를 확인해요.',ok?'ok':'err'))}
+$('nShow').onclick=showNotif;
+$('nClearGlass').onclick=clearGlass;
+
+// ---- 음성 ----
+const clamp=(n,a,b)=>Math.max(a,Math.min(b,n));
+function handle(text){
+  const t=text.replace(/\s+/g,'');
+  const num=(t.match(/(\d+)/)||[])[1];
+  const up=/올려|높여|밝게|올라/.test(t), down=/내려|낮춰|낮게|어둡게|내리/.test(t);
+  if(/알림/.test(t)){
+    if(/삭제|지워|지우|없애|clear/.test(t)){clearGlass();return '안경 알림을 지웠어요.'}
+    if(/보여|보기|띄워|표시/.test(t)){showNotif();return '안경에 알림을 보여줘요.'}
+    return '알림 보여줘 또는 안경 알림 지워 라고 말해줘요.';
+  }
+  if(/자동밝기|밝기자동/.test(t)){s.auto=!/꺼|해제|끄/.test(t);sendDisplay();return `자동 밝기 ${s.auto?'켬':'끔'}`}
+  if(/거리/.test(t)){
+    if(/멀/.test(t))s.distance='far';else if(/가깝|가까/.test(t))s.distance='near';else if(/보통/.test(t))s.distance='mid';
+    else return '거리는 멀리, 보통, 가깝게 중에서 말해줘요.';
+    sendDisplay();return `거리 ${distLabel[s.distance]}`;
+  }
+  if(/높이|화면|글자|위치|한칸/.test(t)&&(up||down)){s.height=clamp(s.height+(up?1:-1),0,12);sendDisplay();return `높이 ${s.height}`}
+  if(/밝기|밝게|어둡게/.test(t)){
+    s.auto=false;
+    if(num)s.brightness=clamp(+num,0,100);
+    else if(up)s.brightness=clamp(s.brightness+10,0,100);
+    else if(down)s.brightness=clamp(s.brightness-10,0,100);
+    else return '밝기 몇으로 할지 말해줘요. 예: 밝기 30으로';
+    sendDisplay();return `밝기 ${s.brightness}`;
+  }
+  return '알아듣지 못했어요. 예: 밝기 30으로, 알림 보여줘';
+}
+// 웹 버전: Android.listen() 대신 Web Speech API 사용
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+let rec=null, listening=false;
+function onVoiceState(on){$('mic').classList.toggle('on',on);$('mic').textContent=on?'듣는 중…':'말하기'}
+function onVoice(text){$('heard').textContent=`"${text}" → ${handle(text)}`;$('heard').className='status'}
+function onVoiceError(e){
+  const m={
+    'not-allowed':'마이크 권한이 거부됐어요. 주소창의 자물쇠(사이트 설정)에서 마이크를 허용해줘요.',
+    'service-not-allowed':'마이크 권한이 거부됐어요. 브라우저 설정에서 마이크를 허용해줘요.',
+    'no-speech':'말소리가 들리지 않았어요. 다시 말해줘요.',
+    'audio-capture':'마이크를 찾을 수 없어요. 마이크가 연결돼 있는지 확인해줘요.',
+    'network':'네트워크 문제로 음성 인식을 할 수 없어요. 인터넷 연결을 확인해줘요.',
+    'language-not-supported':'이 브라우저에서는 한국어 음성 인식을 쓸 수 없어요.',
+    'aborted':'음성 인식을 멈췄어요.'
+  };
+  $('heard').textContent=m[e]||('음성 인식 오류: '+e);
+  $('heard').className='status'+(e==='aborted'?'':' err');
+}
+$('mic').onclick=()=>{
+  if(!SR){
+    $('heard').textContent='이 브라우저에서는 음성 인식을 쓸 수 없어요. 크롬(Chrome)에서 열어줘요.';
+    $('heard').className='status err';
+    return;
+  }
+  if(listening){try{rec&&rec.stop()}catch(_){}return}
+  try{
+    rec=new SR();
+    rec.lang='ko-KR';
+    rec.interimResults=false;
+    rec.maxAlternatives=1;
+    rec.onstart=()=>{listening=true;onVoiceState(true)};
+    rec.onend=()=>{listening=false;onVoiceState(false)};
+    rec.onresult=e=>{const t=e.results[0][0].transcript;onVoice(t)};
+    rec.onerror=e=>{listening=false;onVoiceState(false);onVoiceError(e.error)};
+    rec.start();
+  }catch(err){
+    listening=false;onVoiceState(false);
+    $('heard').textContent='음성 인식을 시작하지 못했어요. 마이크 권한을 허용해줘요.';
+    $('heard').className='status err';
+  }
+};
+</script></body></html>
